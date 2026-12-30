@@ -41,13 +41,21 @@ pub fn folder_is_usable(path: &str) -> bool {
 }
 
 pub fn save_folder_path(path: &str) -> io::Result<()> {
+    save_setting("folder.txt", path)
+}
+
+pub fn save_format(format: &str) -> io::Result<()> {
+    save_setting("format.txt", format)
+}
+
+fn save_setting(filename: &str, value: &str) -> io::Result<()> {
     let Some(config) = folder_config_file() else {
         return Err(io::Error::other("APPDATA is not set"));
     };
     if let Some(parent) = config.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(config, path)
+    fs::write(config.with_file_name(filename), value)
 }
 
 pub fn urls_from_input(input: &str) -> Result<Vec<String>, String> {
@@ -75,7 +83,7 @@ pub fn urls_from_input(input: &str) -> Result<Vec<String>, String> {
     Ok(urls)
 }
 
-fn ytdlp_args(path: &str) -> Vec<String> {
+fn ytdlp_args(path: &str, format: &str) -> Vec<String> {
     vec![
         "--newline".to_string(),
         "--downloader".to_string(),
@@ -85,16 +93,21 @@ fn ytdlp_args(path: &str) -> Vec<String> {
         "-P".to_string(),
         path.to_string(),
         "-t".to_string(),
-        "mp4".to_string(),
+        format.to_string(),
         "-a".to_string(),
         "-".to_string(),
     ]
 }
 
-pub fn run_ytdlp(path: &str, urls: &[String], emit: impl Fn(String) + Clone + Send + 'static) {
+pub fn run_ytdlp(
+    path: &str,
+    urls: &[String],
+    format: &str,
+    emit: impl Fn(String) + Clone + Send + 'static,
+) {
     let mut command = Command::new("yt-dlp");
     command
-        .args(ytdlp_args(path))
+        .args(ytdlp_args(path, format))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -221,7 +234,10 @@ mod tests {
 
     #[test]
     fn ytdlp_args_read_urls_from_stdin() {
-        let args = ytdlp_args(r"C:\Users\me\Downloads");
+        let args = ytdlp_args(r"C:\Users\me\Downloads", "mp4");
+        let mut mp3_args = args.clone();
+        mp3_args[8] = "mp3".to_string();
+        assert_eq!(ytdlp_args(r"C:\Users\me\Downloads", "mp3"), mp3_args);
         assert_eq!(
             args,
             [

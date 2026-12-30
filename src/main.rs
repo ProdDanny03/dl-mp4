@@ -19,6 +19,7 @@ enum Message {
     PathChanged(String),
     UrlChanged(String),
     Browse,
+    ToggleFormat,
     Download,
     CommandOutput(String),
 }
@@ -27,10 +28,15 @@ enum Message {
 struct AppState {
     path: String,
     url: String,
+    mp3: bool,
     logs: VecDeque<String>,
 }
 
 impl AppState {
+    fn format(&self) -> &'static str {
+        if self.mp3 { "mp3" } else { "mp4" }
+    }
+
     fn log(&mut self, message: impl Into<String>) {
         let timestamp = Local::now().format("%H:%M:%S").to_string();
         self.logs
@@ -50,6 +56,13 @@ fn boot() -> AppState {
     let Some(config) = folder_config_file() else {
         return state;
     };
+    match fs::read_to_string(config.with_file_name("format.txt")) {
+        Ok(format) => state.mp3 = format.trim() == "mp3",
+        Err(err) if err.kind() != io::ErrorKind::NotFound => {
+            state.log(format!("Could not read saved format ({err}). Using MP4."));
+        }
+        _ => {}
+    }
     match fs::read_to_string(config) {
         Ok(saved) if folder_is_usable(&saved) => {
             state.path = strip_wrapping_quotes(saved.trim()).to_string();
@@ -109,6 +122,13 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::ToggleFormat => {
+            state.mp3 = !state.mp3;
+            if let Err(err) = dl_mp4::save_format(state.format()) {
+                state.log(format!("Could not save format ({err})."));
+            }
+            Task::none()
+        }
         Message::Download => {
             let url = strip_wrapping_quotes(state.url.trim()).to_string();
             let path = strip_wrapping_quotes(state.path.trim()).to_string();
@@ -140,7 +160,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
                     path
                 ));
             }
-            download_task(path, urls)
+            download_task(path, urls, state.format())
         }
         Message::CommandOutput(line) => {
             state.log(line);
@@ -149,7 +169,7 @@ fn update(state: &mut AppState, message: Message) -> Task<Message> {
     }
 }
 
-fn download_task(path: String, urls: Vec<String>) -> Task<Message> {
+fn download_task(path: String, urls: Vec<String>, format: &'static str) -> Task<Message> {
     Task::run(
         iced::stream::channel(64, async move |mut sender| {
             let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
@@ -157,7 +177,7 @@ fn download_task(path: String, urls: Vec<String>) -> Task<Message> {
                 let emit = move |line| {
                     let _ = tx.unbounded_send(line);
                 };
-                run_ytdlp(&path, &urls, emit);
+                run_ytdlp(&path, &urls, format, emit);
             });
 
             while let Some(line) = rx.next().await {
@@ -195,7 +215,11 @@ fn view(state: &AppState) -> Column<'_, Message> {
         .spacing(10)
         .align_y(Alignment::Center);
 
-    let url_row = row![url_input, download_btn]
+    let format_btn = button(text(if state.mp3 { "MP3" } else { "MP4" }))
+        .on_press(Message::ToggleFormat)
+        .padding(10);
+
+    let url_row = row![url_input, format_btn, download_btn]
         .spacing(10)
         .align_y(Alignment::Center);
 
@@ -224,7 +248,8 @@ fn view(state: &AppState) -> Column<'_, Message> {
             style: font::Style::Italic,
             ..Font::DEFAULT
         }),
-        text("Select or enter a folder path and URL, then click Download to download mp4").size(14),
+        text("Enter a folder and URL, click MP4 or MP3 to switch formats, then click Download.")
+            .size(14),
         path_row,
         url_row,
         text("Activity log:").size(16),
